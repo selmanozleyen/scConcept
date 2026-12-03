@@ -1,0 +1,19 @@
+# Install the scConcept lab-training extra and install the lab-training app in the same environment.
+version: 1
+task:
+  type: scconcept.contrastive
+  recipe:
+    config_path: pretrained/config.yaml
+    checkpoint: pretrained/model.ckpt
+    gene_mappings: pretrained/gene_mappings
+    panels: pretrained/panels
+    steps: 2
+    batch_size: 4
+    workers: 0
+    accelerator: cpu
+    precision: 32-true
+inputs:
+  cells:
+    - base: data/first.zarr
+    - base: data/second.zarr
+output: runs/joint_smoke

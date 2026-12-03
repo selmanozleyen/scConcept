@@ -43,10 +43,12 @@ dependencies = [
   "torchdata>=0.11.0",
   "lamin-dataloader>=0.2.0",
 ]
+optional-dependencies.lab-training = [ "annbatch>=0.3.1", "modelbinder>=0.1", "pydantic>=2" ]
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://scConcept.readthedocs.io/"
 urls.Homepage = "https://github.com/theislab/scConcept"
 urls.Source = "https://github.com/theislab/scConcept"
+entry-points."lab_training.tasks"."scconcept.contrastive" = "concept._lab_training:load_task"
 
 [dependency-groups]
 dev = [

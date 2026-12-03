@@ -153,3 +153,11 @@ If you found a bug, please use the [issue tracker][]. -->
 [changelog]: https://scConcept.readthedocs.io/en/latest/changelog.html
 [api documentation]: https://scConcept.readthedocs.io/en/latest/api.html
 [pypi]: https://pypi.org/project/sc-concept
+
+### Run contrastive fine-tuning with lab-training
+
+Install scConcept with its `lab-training` extra and install the lab-training app in the same environment. The example [joint recipe](configs/lab/joint_smoke.yaml) expects prepared AnnData Zarr stores and local pretrained model assets.
+
+```bash
+lab-train run configs/lab/joint_smoke.yaml
+```
