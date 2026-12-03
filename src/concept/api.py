@@ -55,6 +55,7 @@ class scConcept:
         self.tokenizer = None
         self.device = None
         self.gene_mappings_path = None
+        self.gene_names = None
         self.panels_dir = None
         self.training_log_dir = None
         self.training_metrics_path = None
@@ -379,9 +380,62 @@ class scConcept:
         cfg = scConcept.apply_compatibility_changes(cfg)
         return cfg
 
+    def save_pretrained(self, path: str | Path, *, overwrite: bool = False) -> None:
+        """Write the loaded model to the folder ``path`` in modelbinder's Hub layout.
+
+        The folder holds everything :meth:`from_pretrained` needs to embed cells. Upload it with
+        ``hf upload <repo_id> <path>``.
+
+        :raises FileExistsError: If ``path`` already holds a model and ``overwrite`` is `False`.
+        """
+        from modelbinder.pretrained import save_pretrained
+
+        from .binder import ContrastiveModelConfig
+
+        self._check_model_loaded()
+        datamodule = self.cfg.datamodule
+        spec = ContrastiveModelConfig(
+            model=OmegaConf.to_container(self.cfg.model, resolve=True),
+            datamodule={
+                "species": list(datamodule.species),
+                "normalization": datamodule.normalization,
+                "gene_sampling_strategy": datamodule.gene_sampling_strategy,
+                "dataset": {"train": {"max_tokens": datamodule.dataset.train.max_tokens}},
+            },
+            gene_mappings={
+                sp: {str(k): int(v) for k, v in self.tokenizer.get_tokenizer(sp).gene_mapping.items()}
+                for sp in self.tokenizer.species
+            },
+            gene_names={sp: self.get_gene_name_to_id_mapping(sp) for sp in self.tokenizer.species},
+            pretrained_vocabulary=bool(getattr(self.model.gene_token_encoder, "pretrained_vocabulary_available", False)),
+        )
+        save_pretrained(path, spec, {"module": self.model.state_dict()}, overwrite=overwrite)
+
+    @classmethod
+    def from_pretrained(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> "scConcept":
+        """An scConcept ready to embed cells, from a folder written by :meth:`save_pretrained` or a Hub repo id.
+
+        For the original scConcept checkpoints, use :meth:`load_config_and_model`.
+        """
+        from modelbinder.pretrained import load_pretrained
+
+        from .binder import ContrastiveModelConfig
+
+        spec, states = load_pretrained(path_or_repo_id, revision=revision)
+        if not isinstance(spec, ContrastiveModelConfig):
+            raise TypeError(f"{path_or_repo_id} holds a {type(spec).__name__}, not an scConcept model.")
+        concept = cls()
+        concept.model, concept.tokenizer = spec.build()
+        concept.model.load_state_dict(states["module"])
+        concept.cfg = OmegaConf.create({"model": spec.model, "datamodule": spec.datamodule})
+        concept.gene_names = spec.gene_names
+        concept.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        concept.model = concept.model.to(concept.device).eval()
+        return concept
+
     def _check_model_loaded(self):
-        if self.model is None or self.cfg is None or self.gene_mappings_path is None:
-            raise ValueError("Model not loaded. Call load_config_and_model() first.")
+        if self.model is None or self.cfg is None or (self.gene_mappings_path is None and self.gene_names is None):
+            raise ValueError("Model not loaded. Call load_config_and_model() or from_pretrained() first.")
 
     def _check_decoder_loaded(self):
         if self.decoder_model is None:
@@ -396,7 +450,11 @@ class scConcept:
     def get_gene_name_to_id_mapping(self, species: str) -> dict[str, str]:
         """Return a ``{gene_name: gene_id}`` mapping for one species."""
         self._check_model_loaded()
-        return load_gene_name_to_id_mapping(str(self.gene_mappings_path), species)
+        if self.gene_names is None:
+            return load_gene_name_to_id_mapping(str(self.gene_mappings_path), species)
+        if species not in self.gene_names:
+            raise ValueError(f"No gene names saved for species '{species}'.")
+        return dict(self.gene_names[species])
 
     def map_gene_names_to_ids(self, species: str, gene_names: list[str]) -> list[object]:
         """Map gene names to gene IDs case-insensitively, using ``nan`` for unavailable gene names."""

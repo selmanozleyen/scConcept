@@ -35,7 +35,6 @@ class ContrastiveFitRecipe(BaseModel):
 def _fit(recipe: ContrastiveFitRecipe, ctx: RunContext) -> None:
     from concept import scConcept
     from concept._annbatch_fit import fit_annbatch
-    from concept.binder import save
 
     output = ctx.output / "model"
     if (output / "config.json").exists():
@@ -64,7 +63,7 @@ def _fit(recipe: ContrastiveFitRecipe, ctx: RunContext) -> None:
         precision=recipe.precision,
         seed=recipe.seed,
     )
-    save(concept, output)
+    concept.save_pretrained(output)
 
 
 def load_task(recipe: dict, ctx: RunContext) -> Task:

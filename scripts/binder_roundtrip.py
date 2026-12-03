@@ -1,4 +1,4 @@
-"""Saves a pretrained scConcept through ``concept.binder`` and checks the reloaded model embeds cells identically.
+"""Saves a pretrained scConcept with ``save_pretrained`` and checks the reloaded model embeds cells identically.
 
 ``python scripts/binder_roundtrip.py CACHE_DIR MODEL_NAME STORE OUT``
 """
@@ -13,7 +13,7 @@ import anndata as ad
 import numpy as np
 import zarr
 
-from concept import binder, scConcept
+from concept import scConcept
 
 
 def main(cache_dir: str, model_name: str, store: str, out: str) -> None:
@@ -24,10 +24,8 @@ def main(cache_dir: str, model_name: str, store: str, out: str) -> None:
     adata = ad.AnnData(X=ad.io.sparse_dataset(g["X"])[:512], var=ad.io.read_elem(g["var"]))
     kw = {"species": "hsapiens", "num_workers": 0, "batch_size": 64}
     before = concept.extract_embeddings(adata, **kw)["cls_cell_emb"]
-    binder.save(concept, out, overwrite=True)
-    model, tokenizer = binder.load(out)
-    concept.model, concept.tokenizer = model.to(concept.device), tokenizer
-    after = concept.extract_embeddings(adata, **kw)["cls_cell_emb"]
+    concept.save_pretrained(out, overwrite=True)
+    after = scConcept.from_pretrained(out).extract_embeddings(adata, **kw)["cls_cell_emb"]
     files = {str(p.relative_to(out)): p.stat().st_size for p in Path(out).rglob("*") if p.is_file()}
     print(json.dumps({"cells": len(before), "max_abs_diff": float(np.abs(before - after).max()), "files": files}))
 
