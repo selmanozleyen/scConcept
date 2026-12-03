@@ -23,7 +23,7 @@ class ContrastiveFitRecipe(BaseModel):
     panels: Path
     pretrained_vocabulary: Path | None = None
     steps: PositiveInt
-    batch_size: PositiveInt = 128
+    batch_size: int = Field(default=128, ge=5)
     workers: NonNegativeInt = 4
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     species: str = "hsapiens"

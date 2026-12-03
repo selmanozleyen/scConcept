@@ -8,7 +8,7 @@ task:
     gene_mappings: pretrained/gene_mappings
     panels: pretrained/panels
     steps: 2
-    batch_size: 4
+    batch_size: 8
     workers: 0
     accelerator: cpu
     precision: 32-true
