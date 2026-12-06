@@ -24,9 +24,23 @@ __all__ = ["ContrastiveModelConfig", "DecoderConfig", "MLPDecoderConfig", "Trans
 
 _CONF = Path(__file__).parent / "conf"
 # the ContrastiveModel attributes that shape its weights or its embeddings, named as in its config
-_ARCH = ("dim_model", "dim_gene_embs", "dim_hid", "num_head", "nlayers", "dropout", "projection_dim", "decoder_head")
-_ARCH += ("norm_scheme", "activation", "input_encoding", "pe_max_len", "mask_value", "cls_value")
-_ATTR = {"mask_value": "MASK_VALUE", "cls_value": "CLS_VALUE"}
+_ARCH = (
+    "dim_model",
+    "dim_gene_embs",
+    "dim_hid",
+    "num_head",
+    "nlayers",
+    "dropout",
+    "projection_dim",
+    "decoder_head",
+    "norm_scheme",
+    "activation",
+    "input_encoding",
+    "pe_max_len",
+    "mask_value",
+    "cls_value",
+)
+_MODEL_ATTR_NAMES = {"mask_value": "MASK_VALUE", "cls_value": "CLS_VALUE"}
 
 
 class DecoderConfig(ComponentConfig):
@@ -74,7 +88,11 @@ class TransformerDecoderConfig(DecoderConfig):
 
 @component("concept.contrastive_model")
 class ContrastiveModelConfig(PretrainedConfig):
-    """What ``config.json`` holds: everything needed to rebuild a model and fine-tune it as it was trained."""
+    """What ``config.json`` holds: everything needed to rebuild a model.
+
+    Training settings stay out, except whether the pretrained gene embedding table stays frozen; fine-tuning uses the
+    packaged defaults for the rest.
+    """
 
     dim_model: int
     dim_gene_embs: int
@@ -101,8 +119,8 @@ class ContrastiveModelConfig(PretrainedConfig):
     max_tokens: int
     vocabularies: dict[str, tuple[str, ...]]
     """Each species' gene IDs in token order, special tokens included."""
-    gene_names: dict[str, tuple[str | None, ...]]
-    """Each vocabulary entry's gene name, or None where it has none."""
+    gene_ids_by_name: dict[str, dict[str, str]]
+    """Each species' ``{gene_name: gene_id}``, as :meth:`concept.scConcept.get_gene_name_to_id_mapping` returns it."""
     decoder: DecoderConfig | None = None
 
     @classmethod
@@ -115,19 +133,17 @@ class ContrastiveModelConfig(PretrainedConfig):
         decoder: MLPDecoderModel | TransformerDecoderModel | None = None,
     ) -> ContrastiveModelConfig:
         """The config of a built model, its tokenizer, its ``{species: {gene_name: gene_id}}`` and its decoder."""
-        vocabularies, gene_names = {}, {}
+        vocabularies = {}
         for species in tokenizer.species:
             mapping = tokenizer.get_tokenizer(species).gene_mapping
             genes = sorted(mapping, key=mapping.get)
             if [mapping[gene] for gene in genes] != list(range(len(genes))):
                 raise ValueError(f"{species}'s tokens are not 0..{len(genes) - 1}, so its vocabulary is not a list.")
             vocabularies[species] = tuple(map(str, genes))
-            id_to_name = {gene_id: name for name, gene_id in gene_name_to_id[species].items()}
-            gene_names[species] = tuple(id_to_name.get(gene) for gene in vocabularies[species])
         encoder = model.gene_token_encoder
         pretrained = encoder.pretrained_vocabulary_available
         return cls(
-            **{key: getattr(model, _ATTR.get(key, key)) for key in _ARCH},
+            **{key: getattr(model, _MODEL_ATTR_NAMES.get(key, key)) for key in _ARCH},
             dim_pretrained_vocab=encoder.adapter1.in_features if pretrained else None,
             freeze_pretrained_vocabulary=cfg.model.training.freeze_pretrained_vocabulary if pretrained else None,
             precomp_embs_key=model.precomp_embs_key,
@@ -135,7 +151,7 @@ class ContrastiveModelConfig(PretrainedConfig):
             gene_sampling_strategy=cfg.datamodule.gene_sampling_strategy,
             max_tokens=cfg.datamodule.dataset.train.max_tokens,
             vocabularies=vocabularies,
-            gene_names=gene_names,
+            gene_ids_by_name={species: gene_name_to_id[species] for species in vocabularies},
             decoder=DecoderConfig.from_trained(decoder) if decoder is not None else None,
         )
 
@@ -145,15 +161,6 @@ class ContrastiveModelConfig(PretrainedConfig):
             "---\nlibrary_name: sc-concept\n---\n\n"
             "Load with `concept.scConcept.from_pretrained(repo_id)`, adding `subfolder=` for a model in a subfolder.\n"
         )
-
-    def gene_name_to_id(self) -> dict[str, dict[str, str]]:
-        """``{species: {gene_name: gene_id}}``, as :meth:`concept.scConcept.get_gene_name_to_id_mapping` returns."""
-        return {
-            species: {
-                name: gene for gene, name in zip(self.vocabularies[species], names, strict=True) if name is not None
-            }
-            for species, names in self.gene_names.items()
-        }
 
     def build(self, *, flash_attention: bool = True) -> tuple[ContrastiveModel, MultiSpeciesTokenizer, DictConfig]:
         """The model with its weights not yet loaded, its tokenizer, and the ``cfg`` :class:`~concept.scConcept` reads."""

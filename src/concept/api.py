@@ -312,6 +312,7 @@ class scConcept:
                 raise ValueError("If using direct paths config, model_path, and gene_mappings_path must be provided")
             self.cfg = self.load_config(config)
 
+        self.gene_name_to_id = None  # names from an earlier from_pretrained would shadow gene_mappings_path
         self.model_name = model_name
         self.panels_dir = panels_dir
 
@@ -394,8 +395,8 @@ class scConcept:
     def from_pretrained(
         cls,
         path_or_repo_id: str | Path,
-        subfolder: str | None = None,
         *,
+        subfolder: str | None = None,
         revision: str | None = None,
         flash_attention: bool = True,
     ) -> "scConcept":
@@ -416,7 +417,7 @@ class scConcept:
         load_modules(folder, modules)
         api = cls(cfg=cfg)
         api.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        api.tokenizer, api.gene_name_to_id = tokenizer, spec.gene_name_to_id()
+        api.tokenizer, api.gene_name_to_id = tokenizer, spec.gene_ids_by_name
         api.model = model.to(api.device).eval()
         if "decoder" in modules:
             api.decoder_model = modules["decoder"].to(api.device).eval()
@@ -458,7 +459,9 @@ class scConcept:
         """Return a ``{gene_name: gene_id}`` mapping for one species."""
         self._check_model_loaded()
         if self.gene_name_to_id is not None:
-            return self.gene_name_to_id[species]
+            if species not in self.gene_name_to_id:
+                raise ValueError(f"No gene names for species '{species}'; the model has {list(self.gene_name_to_id)}.")
+            return dict(self.gene_name_to_id[species])
         return load_gene_name_to_id_mapping(str(self.gene_mappings_path), species)
 
     def map_gene_names_to_ids(self, species: str, gene_names: list[str]) -> list[object]:
