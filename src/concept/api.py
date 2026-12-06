@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from huggingface_hub import HfApi, hf_hub_download
 from lightning.pytorch.loggers import CSVLogger
+from modelbinder.pretrained import load_modules
 from lamin_dataloader import BaseCollate, InMemoryCollection
 from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
@@ -19,6 +20,7 @@ from .data import AnnDataModule
 from .dataset import MultiSpeciesTokenizedDataset, MultiSpeciesTokenizer
 from .decoder import MLPDecoderModel, TransformerDecoderModel
 from .model import ContrastiveModel
+from .pretrained import ContrastiveModelConfig
 from .utils import (
     build_species_gene_mappings,
     infer_species,
@@ -55,6 +57,7 @@ class scConcept:
         self.tokenizer = None
         self.device = None
         self.gene_mappings_path = None
+        self.gene_name_to_id = None
         self.panels_dir = None
         self.training_log_dir = None
         self.training_metrics_path = None
@@ -369,6 +372,55 @@ class scConcept:
 
         return decoder_cls.load_from_checkpoint(str(decoder_model_path), map_location="cpu")
 
+    def save_pretrained(self, path: str | Path, *, overwrite: bool = False) -> None:
+        """Save the model, its tokenizer, gene names and decoder to the folder ``path``, in the Hugging Face Hub layout.
+
+        Share it with ``HfApi().upload_folder(repo_id=..., folder_path=path)``, adding ``path_in_repo=<name>`` to keep
+        several models in one repo. See :mod:`concept.pretrained` for the folder's contents.
+
+        :raises FileExistsError: If ``path`` already holds a saved model and ``overwrite`` is `False`.
+        """
+        self._check_model_loaded()
+        gene_name_to_id = {species: self.get_gene_name_to_id_mapping(species) for species in self.tokenizer.species}
+        spec = ContrastiveModelConfig.from_trained(
+            self.cfg, self.tokenizer, self.model, gene_name_to_id, self.decoder_model
+        )
+        modules = {"model": self.model}
+        if self.decoder_model is not None:
+            modules["decoder"] = self.decoder_model
+        spec.save_folder(path, modules, overwrite=overwrite)
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        path_or_repo_id: str | Path,
+        subfolder: str | None = None,
+        *,
+        revision: str | None = None,
+        flash_attention: bool = True,
+    ) -> "scConcept":
+        """Load a model saved by :meth:`save_pretrained` from a local folder or a Hugging Face Hub repo.
+
+        Args:
+            path_or_repo_id: A local folder, or a Hub repo ID such as ``"theislab/scConcept"``. Start a relative
+                local path with ``./`` so a missing folder is not looked up on the Hub.
+            subfolder: The model's folder inside the repo or local folder, for one that holds several models.
+            revision: The Hub revision to load.
+            flash_attention: Use flash attention when the ``flash_attn`` package is installed.
+        """
+        spec, folder = ContrastiveModelConfig.load_folder(path_or_repo_id, revision=revision, subfolder=subfolder)
+        model, tokenizer, cfg = spec.build(flash_attention=flash_attention)
+        decoder = spec.decoder.build() if spec.decoder is not None else None
+        load_modules(folder, {"model": model} | ({"decoder": decoder} if decoder is not None else {}))
+        self = cls(cfg=cfg)
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.tokenizer = tokenizer
+        self.gene_name_to_id = spec.gene_name_to_id()
+        self.model = model.to(self.device).eval()
+        if decoder is not None:
+            self.decoder_model = decoder.to(self.device).eval()
+        return self
+
     @staticmethod
     def load_config(config: str | Path | dict | DictConfig):
         """Load configuration from file or dict."""
@@ -385,7 +437,7 @@ class scConcept:
         return cfg
 
     def _check_model_loaded(self):
-        if self.model is None or self.cfg is None or self.gene_mappings_path is None:
+        if self.model is None or self.cfg is None or (self.gene_mappings_path is None and self.gene_name_to_id is None):
             raise ValueError("Model not loaded. Call load_config_and_model() first.")
 
     def _check_decoder_loaded(self):
@@ -401,6 +453,8 @@ class scConcept:
     def get_gene_name_to_id_mapping(self, species: str) -> dict[str, str]:
         """Return a ``{gene_name: gene_id}`` mapping for one species."""
         self._check_model_loaded()
+        if self.gene_name_to_id is not None:
+            return self.gene_name_to_id[species]
         return load_gene_name_to_id_mapping(str(self.gene_mappings_path), species)
 
     def map_gene_names_to_ids(self, species: str, gene_names: list[str]) -> list[object]:
