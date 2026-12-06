@@ -410,16 +410,17 @@ class scConcept:
         """
         spec, folder = ContrastiveModelConfig.load_folder(path_or_repo_id, revision=revision, subfolder=subfolder)
         model, tokenizer, cfg = spec.build(flash_attention=flash_attention)
-        decoder = spec.decoder.build() if spec.decoder is not None else None
-        load_modules(folder, {"model": model} | ({"decoder": decoder} if decoder is not None else {}))
-        self = cls(cfg=cfg)
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.tokenizer = tokenizer
-        self.gene_name_to_id = spec.gene_name_to_id()
-        self.model = model.to(self.device).eval()
-        if decoder is not None:
-            self.decoder_model = decoder.to(self.device).eval()
-        return self
+        modules = {"model": model}
+        if spec.decoder is not None:
+            modules["decoder"] = spec.decoder.build(flash_attention=flash_attention)
+        load_modules(folder, modules)
+        api = cls(cfg=cfg)
+        api.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        api.tokenizer, api.gene_name_to_id = tokenizer, spec.gene_name_to_id()
+        api.model = model.to(api.device).eval()
+        if "decoder" in modules:
+            api.decoder_model = modules["decoder"].to(api.device).eval()
+        return api
 
     @staticmethod
     def load_config(config: str | Path | dict | DictConfig):
@@ -438,11 +439,14 @@ class scConcept:
 
     def _check_model_loaded(self):
         if self.model is None or self.cfg is None or (self.gene_mappings_path is None and self.gene_name_to_id is None):
-            raise ValueError("Model not loaded. Call load_config_and_model() first.")
+            raise ValueError("Model not loaded. Call load_config_and_model() or from_pretrained() first.")
 
     def _check_decoder_loaded(self):
         if self.decoder_model is None:
-            raise ValueError("Decoder model not loaded. Call load_config_and_model(decoder_model_path=...) first.")
+            raise ValueError(
+                "Decoder model not loaded. Call load_config_and_model(decoder_model_path=...) first, "
+                "or from_pretrained() a model saved with a decoder."
+            )
 
     @property
     def species(self) -> list[str]:

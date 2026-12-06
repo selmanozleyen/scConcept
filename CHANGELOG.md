@@ -13,3 +13,6 @@ and this project adheres to [Semantic Versioning][].
 ### Added
 
 - Basic tool, preprocessing and plotting functions
+- `scConcept.save_pretrained` and `scConcept.from_pretrained`: save a model with its vocabularies, gene names and
+  decoder in the Hugging Face Hub layout (`config.json` plus safetensors weights), and load it back from a folder or a
+  Hub repo, with `subfolder=` for a repo holding several models. Adds the `modelbinder` dependency.

@@ -4,10 +4,6 @@ A folder holds ``config.json`` (:class:`ContrastiveModelConfig`), ``model/model.
 :class:`~concept.model.ContrastiveModel` weights, pretrained gene embeddings included) and, for a model with a decoder,
 ``decoder/model.safetensors``. The config holds what the model is: its architecture, how cells are tokenized, each
 species' vocabulary and gene names, and its decoder. How it was trained stays out. Nothing is pickled.
-
-Several models can share one Hub repo, one per subfolder: save each with :meth:`concept.scConcept.save_pretrained`,
-upload it with ``HfApi().upload_folder(repo_id=..., folder_path=..., path_in_repo=<name>)`` and load it with
-``scConcept.from_pretrained(repo_id, subfolder=<name>)``.
 """
 
 from __future__ import annotations
@@ -21,28 +17,16 @@ from omegaconf import DictConfig, OmegaConf
 
 from .dataset import MultiSpeciesTokenizer
 from .decoder import MLPDecoderModel, TransformerDecoderModel
-from .model import ContrastiveModel
+from .model import FLASH_ATTN_AVAILABLE, ContrastiveModel
 from .utils import create_placeholder_vocabulary
 
 __all__ = ["ContrastiveModelConfig", "DecoderConfig", "MLPDecoderConfig", "TransformerDecoderConfig"]
 
-# ContrastiveModel attribute -> config key, for the fields that shape its weights or its embeddings
-_ARCH = {
-    "dim_model": "dim_model",
-    "dim_gene_embs": "dim_gene_embs",
-    "dim_hid": "dim_hid",
-    "num_head": "num_head",
-    "nlayers": "nlayers",
-    "dropout": "dropout",
-    "projection_dim": "projection_dim",
-    "decoder_head": "decoder_head",
-    "norm_scheme": "norm_scheme",
-    "activation": "activation",
-    "input_encoding": "input_encoding",
-    "pe_max_len": "pe_max_len",
-    "MASK_VALUE": "mask_value",
-    "CLS_VALUE": "cls_value",
-}
+_CONF = Path(__file__).parent / "conf"
+# the ContrastiveModel attributes that shape its weights or its embeddings, named as in its config
+_ARCH = ("dim_model", "dim_gene_embs", "dim_hid", "num_head", "nlayers", "dropout", "projection_dim", "decoder_head")
+_ARCH += ("norm_scheme", "activation", "input_encoding", "pe_max_len", "mask_value", "cls_value")
+_ATTR = {"mask_value": "MASK_VALUE", "cls_value": "CLS_VALUE"}
 
 
 class DecoderConfig(ComponentConfig):
@@ -60,7 +44,7 @@ class DecoderConfig(ComponentConfig):
         target = {MLPDecoderModel: MLPDecoderConfig, TransformerDecoderModel: TransformerDecoderConfig}[type(decoder)]
         return target(**{key: decoder.hparams[key] for key in target.model_fields if key in decoder.hparams})
 
-    def build(self) -> MLPDecoderModel | TransformerDecoderModel:
+    def build(self, *, flash_attention: bool = True) -> MLPDecoderModel | TransformerDecoderModel:
         """The decoder, its weights not yet loaded."""
         return self.model_cls(**dict(self))
 
@@ -83,10 +67,14 @@ class TransformerDecoderConfig(DecoderConfig):
     dim_hid: int = 256
     nlayers: int = 6
 
+    def build(self, *, flash_attention: bool = True) -> TransformerDecoderModel:
+        """The decoder, its weights not yet loaded; flash attention only where ``flash_attn`` is installed."""
+        return TransformerDecoderModel(**dict(self), use_flash_attn=flash_attention and FLASH_ATTN_AVAILABLE)
+
 
 @component("concept.contrastive_model")
 class ContrastiveModelConfig(PretrainedConfig):
-    """What ``config.json`` holds: everything needed to rebuild a model, nothing about how it was trained."""
+    """What ``config.json`` holds: everything needed to rebuild a model and fine-tune it as it was trained."""
 
     dim_model: int
     dim_gene_embs: int
@@ -104,6 +92,8 @@ class ContrastiveModelConfig(PretrainedConfig):
     cls_value: int
     dim_pretrained_vocab: int | None
     """Width of the pretrained gene embedding table, or None for a model without one. Its values are in the weights."""
+    freeze_pretrained_vocabulary: bool | None = None
+    """Whether fine-tuning keeps the pretrained gene embedding table frozen; None for a model without one."""
     precomp_embs_key: str | None = None
     """Set for a model trained against precomputed embeddings; its cell embeddings are not L2-normalized."""
     normalization: str
@@ -132,12 +122,14 @@ class ContrastiveModelConfig(PretrainedConfig):
             if [mapping[gene] for gene in genes] != list(range(len(genes))):
                 raise ValueError(f"{species}'s tokens are not 0..{len(genes) - 1}, so its vocabulary is not a list.")
             vocabularies[species] = tuple(map(str, genes))
-            id_to_name = {gene_id: name for name, gene_id in gene_name_to_id.get(species, {}).items()}
+            id_to_name = {gene_id: name for name, gene_id in gene_name_to_id[species].items()}
             gene_names[species] = tuple(id_to_name.get(gene) for gene in vocabularies[species])
         encoder = model.gene_token_encoder
+        pretrained = encoder.pretrained_vocabulary_available
         return cls(
-            **{key: getattr(model, attr) for attr, key in _ARCH.items()},
-            dim_pretrained_vocab=encoder.adapter1.in_features if encoder.pretrained_vocabulary_available else None,
+            **{key: getattr(model, _ATTR.get(key, key)) for key in _ARCH},
+            dim_pretrained_vocab=encoder.adapter1.in_features if pretrained else None,
+            freeze_pretrained_vocabulary=cfg.model.training.freeze_pretrained_vocabulary if pretrained else None,
             precomp_embs_key=model.precomp_embs_key,
             normalization=cfg.datamodule.normalization,
             gene_sampling_strategy=cfg.datamodule.gene_sampling_strategy,
@@ -157,7 +149,9 @@ class ContrastiveModelConfig(PretrainedConfig):
     def gene_name_to_id(self) -> dict[str, dict[str, str]]:
         """``{species: {gene_name: gene_id}}``, as :meth:`concept.scConcept.get_gene_name_to_id_mapping` returns."""
         return {
-            species: {name: gene for gene, name in zip(self.vocabularies[species], names, strict=True) if name}
+            species: {
+                name: gene for gene, name in zip(self.vocabularies[species], names, strict=True) if name is not None
+            }
             for species, names in self.gene_names.items()
         }
 
@@ -166,15 +160,16 @@ class ContrastiveModelConfig(PretrainedConfig):
         tokenizer = MultiSpeciesTokenizer(
             {species: {gene: token for token, gene in enumerate(genes)} for species, genes in self.vocabularies.items()}
         )
-        # ContrastiveModel also reads training settings; the packaged defaults fill them
+        # ContrastiveModel and scConcept.train also read training settings; the packaged defaults fill them
         model_cfg = OmegaConf.merge(
-            OmegaConf.load(Path(__file__).parent / "conf/model/ContrastiveModel.yaml"),
-            {key: getattr(self, key) for key in _ARCH.values()},
+            OmegaConf.load(_CONF / "model/ContrastiveModel.yaml"),
+            {key: getattr(self, key) for key in _ARCH},
             {"flash_attention": flash_attention, "dim_pretrained_vocab": self.dim_pretrained_vocab},
         )
-        pretrained = (
-            create_placeholder_vocabulary(tokenizer, self.dim_pretrained_vocab) if self.dim_pretrained_vocab else None
-        )
+        pretrained = None
+        if self.dim_pretrained_vocab is not None:
+            pretrained = create_placeholder_vocabulary(tokenizer, self.dim_pretrained_vocab)
+            model_cfg.training.freeze_pretrained_vocabulary = self.freeze_pretrained_vocabulary
         model = ContrastiveModel(
             model_cfg,
             tokenizer.PAD_TOKEN,
@@ -183,16 +178,14 @@ class ContrastiveModelConfig(PretrainedConfig):
             pretrained_vocabularies=pretrained,
             precomp_embs_key=self.precomp_embs_key,
         )
-        cfg = OmegaConf.create(
-            {
-                "model": model_cfg,
-                "datamodule": {
-                    "species": list(self.vocabularies),
-                    "normalization": self.normalization,
-                    "gene_sampling_strategy": self.gene_sampling_strategy,
-                    "precomp_embs_key": self.precomp_embs_key,
-                    "dataset": {"train": {"max_tokens": self.max_tokens}},
-                },
-            }
-        )
-        return model, tokenizer, cfg
+        datamodule = OmegaConf.load(_CONF / "datamodule/DataModuleBasic.yaml")
+        del datamodule["defaults"]  # the pretraining corpus; train() sets its own data
+        datamodule.dataset.val = datamodule.dataloader.val = None
+        datamodule.dataset.train.split = None
+        datamodule.dataset.train.panel_selection = "random"  # panels are not saved; set "mixed" and pass panels_dir
+        datamodule.dataset.train.max_tokens = self.max_tokens
+        datamodule.species = list(self.vocabularies)
+        datamodule.normalization = self.normalization
+        datamodule.gene_sampling_strategy = self.gene_sampling_strategy
+        datamodule.precomp_embs_key = self.precomp_embs_key
+        return model, tokenizer, OmegaConf.create({"model": model_cfg, "datamodule": datamodule})
