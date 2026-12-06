@@ -4275,7 +4275,7 @@ requires-dist = [
     { name = "hydra-core" },
     { name = "lamin-dataloader", specifier = ">=0.2.0" },
     { name = "lightning", specifier = "<3" },
-    { name = "modelbinder", specifier = ">=0.3.1" },
+    { name = "modelbinder", specifier = ">=0.3.1,<0.4" },
     { name = "ninja" },
     { name = "numpy", specifier = "<3" },
     { name = "pandas", specifier = "<3" },

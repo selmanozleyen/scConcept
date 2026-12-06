@@ -312,7 +312,9 @@ class scConcept:
                 raise ValueError("If using direct paths config, model_path, and gene_mappings_path must be provided")
             self.cfg = self.load_config(config)
 
-        self.gene_name_to_id = None  # names from an earlier from_pretrained would shadow gene_mappings_path
+        # names and a decoder from an earlier from_pretrained must not outlive the model they belong to
+        self.gene_name_to_id = None
+        self.decoder_model = None
         self.model_name = model_name
         self.panels_dir = panels_dir
 
@@ -382,7 +384,13 @@ class scConcept:
         :raises FileExistsError: If ``path`` already holds a saved model and ``overwrite`` is `False`.
         """
         self._check_model_loaded()
-        gene_name_to_id = {species: self.get_gene_name_to_id_mapping(species) for species in self.tokenizer.species}
+        gene_name_to_id = {}
+        for species in self.tokenizer.species:
+            try:
+                gene_name_to_id[species] = self.get_gene_name_to_id_mapping(species)
+            except ValueError as e:  # mappings without gene names still describe a usable model
+                logger.warning("Saving %s without gene names: %s", species, e)
+                gene_name_to_id[species] = {}
         spec = ContrastiveModelConfig.from_trained(
             self.cfg, self.tokenizer, self.model, gene_name_to_id, self.decoder_model
         )

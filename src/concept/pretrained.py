@@ -55,7 +55,7 @@ class DecoderConfig(ComponentConfig):
     @classmethod
     def from_trained(cls, decoder: MLPDecoderModel | TransformerDecoderModel) -> DecoderConfig:
         """The config of a built decoder, read from its saved hyperparameters."""
-        target = {MLPDecoderModel: MLPDecoderConfig, TransformerDecoderModel: TransformerDecoderConfig}[type(decoder)]
+        target = {"mlp": MLPDecoderConfig, "transformer": TransformerDecoderConfig}[decoder.model_type]
         return target(**{key: decoder.hparams[key] for key in target.model_fields if key in decoder.hparams})
 
     def build(self, *, flash_attention: bool = True) -> MLPDecoderModel | TransformerDecoderModel:
@@ -90,8 +90,8 @@ class TransformerDecoderConfig(DecoderConfig):
 class ContrastiveModelConfig(PretrainedConfig):
     """What ``config.json`` holds: everything needed to rebuild a model.
 
-    Training settings stay out, except whether the pretrained gene embedding table stays frozen; fine-tuning uses the
-    packaged defaults for the rest.
+    Training settings stay out, except how fine-tuning treats the pretrained gene embedding table; fine-tuning uses
+    the packaged defaults for the rest.
     """
 
     dim_model: int
@@ -112,6 +112,8 @@ class ContrastiveModelConfig(PretrainedConfig):
     """Width of the pretrained gene embedding table, or None for a model without one. Its values are in the weights."""
     freeze_pretrained_vocabulary: bool | None = None
     """Whether fine-tuning keeps the pretrained gene embedding table frozen; None for a model without one."""
+    use_learnable_embs_freq: float | None = None
+    """How often fine-tuning adds the learnable gene embeddings to the pretrained ones; None for a model without one."""
     precomp_embs_key: str | None = None
     """Set for a model trained against precomputed embeddings; its cell embeddings are not L2-normalized."""
     normalization: str
@@ -146,6 +148,7 @@ class ContrastiveModelConfig(PretrainedConfig):
             **{key: getattr(model, _MODEL_ATTR_NAMES.get(key, key)) for key in _ARCH},
             dim_pretrained_vocab=encoder.adapter1.in_features if pretrained else None,
             freeze_pretrained_vocabulary=cfg.model.training.freeze_pretrained_vocabulary if pretrained else None,
+            use_learnable_embs_freq=cfg.model.training.get("use_learnable_embs_freq") if pretrained else None,
             precomp_embs_key=model.precomp_embs_key,
             normalization=cfg.datamodule.normalization,
             gene_sampling_strategy=cfg.datamodule.gene_sampling_strategy,
@@ -177,6 +180,7 @@ class ContrastiveModelConfig(PretrainedConfig):
         if self.dim_pretrained_vocab is not None:
             pretrained = create_placeholder_vocabulary(tokenizer, self.dim_pretrained_vocab)
             model_cfg.training.freeze_pretrained_vocabulary = self.freeze_pretrained_vocabulary
+            model_cfg.training.use_learnable_embs_freq = self.use_learnable_embs_freq
         model = ContrastiveModel(
             model_cfg,
             tokenizer.PAD_TOKEN,

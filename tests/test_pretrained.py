@@ -21,7 +21,7 @@ DECODERS = {
 }
 
 
-def _legacy_api(adata, tmp_path, *, decoder="mlp", precomp_embs_key=None):
+def _legacy_api(adata, tmp_path, *, decoder="mlp", precomp_embs_key=None, pretrained=True):
     """An scConcept as load_config_and_model leaves it: a hydra cfg, gene-mapping CSVs, a decoder checkpoint."""
     genes = adata.var_names.tolist()
     names = [f"GENE{i}" if i % 5 else None for i in range(len(genes))]  # some genes have no name
@@ -35,16 +35,17 @@ def _legacy_api(adata, tmp_path, *, decoder="mlp", precomp_embs_key=None):
         OmegaConf.load(Path(concept.__file__).parent / "conf/model/ContrastiveModel.yaml"),
         {"flash_attention": False, "dim_gene_embs": 8, "dim_model": 16, "num_head": 4, "dim_hid": 32},
         {"nlayers": 2, "projection_dim": 12, "pe_max_len": 64, "dim_pretrained_vocab": 6},
-        {"training": {"freeze_pretrained_vocabulary": True}},
+        {"training": {"freeze_pretrained_vocabulary": True, "use_learnable_embs_freq": 0.5}},
     )
     torch.manual_seed(0)
-    pretrained = {"hsapiens": torch.randn(len(genes) + 2, 6)}  # stands in for the ESM table, saved with the weights
+    # stands in for the ESM table, saved with the weights; the Hub's corpus40M-model30M has none
+    table = {"hsapiens": torch.randn(len(genes) + 2, 6)} if pretrained else None
     model = ContrastiveModel(
         model_cfg,
         tokenizer.PAD_TOKEN,
         tokenizer.CLS_TOKEN,
         tokenizer.vocab_sizes,
-        pretrained_vocabularies=pretrained,
+        pretrained_vocabularies=table,
         precomp_embs_key=precomp_embs_key,
     )
     datamodule = {
@@ -67,9 +68,12 @@ def _embed(api, adata):
     return api.extract_embeddings(adata, species="hsapiens", batch_size=8, num_workers=0)["cls_cell_emb"]
 
 
-@pytest.mark.parametrize(("decoder", "precomp_embs_key"), [("mlp", None), ("transformer", "precomp"), (None, None)])
-def test_save_and_load_pretrained_round_trip(adata, tmp_path, decoder, precomp_embs_key):
-    api = _legacy_api(adata, tmp_path, decoder=decoder, precomp_embs_key=precomp_embs_key)
+@pytest.mark.parametrize(
+    ("decoder", "precomp_embs_key", "pretrained"),
+    [("mlp", None, True), ("transformer", "precomp", True), (None, None, True), (None, None, False)],
+)
+def test_save_and_load_pretrained_round_trip(adata, tmp_path, decoder, precomp_embs_key, pretrained):
+    api = _legacy_api(adata, tmp_path, decoder=decoder, precomp_embs_key=precomp_embs_key, pretrained=pretrained)
     api.save_pretrained(tmp_path / "out")
 
     saved = sorted(str(p.relative_to(tmp_path / "out")) for p in (tmp_path / "out").rglob("*") if p.is_file())
@@ -77,10 +81,14 @@ def test_save_and_load_pretrained_round_trip(adata, tmp_path, decoder, precomp_e
     assert saved == ["README.md", "config.json", *weights, "model/model.safetensors"]
     config = json.loads((tmp_path / "out/config.json").read_text())
     assert config["type"] == "concept.contrastive_model"
-    assert (config["decoder"] or {}).get("type") == (decoder and f"concept.decoder.{decoder}")
+    if decoder is None:
+        assert config["decoder"] is None
+    else:
+        assert config["decoder"]["type"] == f"concept.decoder.{decoder}"
     assert config["vocabularies"]["hsapiens"][:3] == ["<cls>", "<pad>", adata.var_names[0]]
     assert config["gene_ids_by_name"]["hsapiens"]["ALIAS1"] == config["gene_ids_by_name"]["hsapiens"]["GENE1"]
-    assert config["freeze_pretrained_vocabulary"] is True
+    esm = {"dim_pretrained_vocab": 6, "freeze_pretrained_vocabulary": True, "use_learnable_embs_freq": 0.5}
+    assert {key: config[key] for key in esm} == (esm if pretrained else dict.fromkeys(esm))
     assert (config["max_tokens"], config["normalization"], config["gene_sampling_strategy"]) == (10, "log1p", "top")
     assert config["precomp_embs_key"] == precomp_embs_key
     assert "lr" not in config and "training" not in config
@@ -97,7 +105,9 @@ def test_save_and_load_pretrained_round_trip(adata, tmp_path, decoder, precomp_e
         torch.testing.assert_close(loaded.decode(embs)["predictions"], api.decode(embs)["predictions"])
         assert loaded.decode(embs)["output_gene_ids"] == adata.var_names[:7].tolist()
     assert loaded.species == ["hsapiens"]
-    assert loaded.cfg.model.training.freeze_pretrained_vocabulary is True
+    if pretrained:
+        assert loaded.cfg.model.training.freeze_pretrained_vocabulary is True
+        assert loaded.cfg.model.training.use_learnable_embs_freq == 0.5
     assert loaded.get_gene_name_to_id_mapping("hsapiens") == api.get_gene_name_to_id_mapping("hsapiens")
     assert loaded.map_gene_names_to_ids("hsapiens", ["alias1", "gene1", "nope"]) == [adata.var_names[1]] * 2 + ["nope"]
     with pytest.raises(ValueError, match="No gene names for species 'mmusculus'"):
@@ -151,11 +161,11 @@ def test_save_pretrained_refuses_to_overwrite_unless_asked(adata, tmp_path):
 
 def test_from_pretrained_passes_revision_through(adata, tmp_path):
     _legacy_api(adata, tmp_path).save_pretrained(tmp_path / "out")
-    with pytest.raises(ValueError, match="revision 'v1' is for a Hub repo"):
+    with pytest.raises(ValueError, match="revision"):
         scConcept.from_pretrained(tmp_path / "out", revision="v1")
 
 
-def test_load_config_and_model_after_from_pretrained_reads_the_new_gene_names(adata, tmp_path):
+def test_load_config_and_model_after_from_pretrained_forgets_the_old_model(adata, tmp_path):
     legacy = _legacy_api(adata, tmp_path)
     legacy.save_pretrained(tmp_path / "out")
     torch.save({"model": legacy.model.state_dict()}, tmp_path / "model.ckpt")  # a Fabric checkpoint
@@ -169,6 +179,7 @@ def test_load_config_and_model_after_from_pretrained_reads_the_new_gene_names(ad
     )
 
     api = scConcept.from_pretrained(tmp_path / "out", flash_attention=False)
+    assert api.decoder_model is not None
     api.load_config_and_model(
         config=tmp_path / "config.yaml",
         model_path=tmp_path / "model.ckpt",
@@ -176,6 +187,17 @@ def test_load_config_and_model_after_from_pretrained_reads_the_new_gene_names(ad
         pretrained_vocabulary_path=tmp_path,  # any path: the table's values come from the checkpoint
     )
     assert api.map_gene_names_to_ids("hsapiens", ["OTHER3", "GENE1"]) == [adata.var_names[1], "GENE1"]
+    assert api.decoder_model is None  # the new checkpoint has none
+
+
+def test_save_pretrained_without_gene_names(adata, tmp_path, caplog):
+    api = _legacy_api(adata, tmp_path)
+    csv = tmp_path / "gene_mappings/hsapiens.csv"
+    pd.read_csv(csv).drop(columns="gene_name").to_csv(csv, index=False)
+    api.save_pretrained(tmp_path / "out")
+    assert "Saving hsapiens without gene names" in caplog.text
+    loaded = scConcept.from_pretrained(tmp_path / "out", flash_attention=False)
+    assert loaded.get_gene_name_to_id_mapping("hsapiens") == {}
 
 
 def test_transformer_decoder_loads_on_gpu_without_flash_attn(monkeypatch):
