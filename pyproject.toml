@@ -41,11 +41,14 @@ dependencies = [
   "huggingface-hub>=0.34.0,<1.0",
   "torchdata>=0.11.0",
   "lamin-dataloader>=0.2.0",
+  "modelbinder>=0.3.1",  # owns the saved-model format
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://scConcept.readthedocs.io/"
 urls.Homepage = "https://github.com/theislab/scConcept"
 urls.Source = "https://github.com/theislab/scConcept"
+# modelbinder imports this to resolve `concept.*` type ids in a saved config.json before concept is imported.
+entry-points."modelbinder.components".concept = "concept.pretrained"
 
 [dependency-groups]
 dev = [
